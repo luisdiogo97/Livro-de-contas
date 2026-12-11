@@ -327,7 +327,10 @@ function totalsOf(items) {
   t.taxa = t.Receita > 0 ? t.poupado / t.Receita : NaN;
   return t;
 }
-const budgetOf = type => S.cats.filter(c => c.type === type).reduce((s, c) => s + (+c.budget || 0), 0);
+// A category the person stopped using keeps c.off = first month it no longer exists: its past
+// movements keep their category and type, but it leaves the lists, budgets and automatic entries from then on.
+const liveCat = (c, k = monthKey(today())) => !c.off || k < c.off;
+const budgetOf = (type, k) => S.cats.filter(c => c.type === type && liveCat(c, k)).reduce((s, c) => s + (+c.budget || 0), 0);
 
 // ---------- persistence ----------
 const queues = {};
@@ -357,7 +360,7 @@ function runAuto(quiet) {
     if (!c.auto || !(+c.budget > 0)) continue;
     let k = c.autoLast ? addMonths(c.autoLast, 1) : cur;
     if (k < addMonths(cur, -11)) k = addMonths(cur, -11);
-    while (k <= cur) {
+    while (k <= cur && liveCat(c, k)) {
       const id = autoId(k, c.name);
       if (!(S.months[k] || []).some(x => x.id === id)) {
         S.months[k] = [...(S.months[k] || []), { id, d: k + '-01', v: Math.round(+c.budget * 100) / 100, c: c.name, n: 'Automático', m: '' }];
@@ -657,9 +660,9 @@ function reviewCard() {
   if (+td.slice(8) > 10 || S.settings.reviewSeen === prev) return '';
   const items = S.months[prev] || []; if (!items.length) return '';
   const t = totalsOf(items), isSp = c => ['Despesa', 'Conta fixa'].includes(catType(c));
-  const spent = t.Despesa + t['Conta fixa'], bud = budgetOf('Despesa') + budgetOf('Conta fixa');
+  const spent = t.Despesa + t['Conta fixa'], bud = budgetOf('Despesa', prev) + budgetOf('Conta fixa', prev);
   const by = {}; for (const x of items) if (isSp(x.c)) by[x.c] = (by[x.c] || 0) + x.v;
-  const over = S.cats.filter(c => +c.budget > 0 && (by[c.name] || 0) > +c.budget).map(c => [c.name, by[c.name] - c.budget]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const over = S.cats.filter(c => liveCat(c, prev) && +c.budget > 0 && (by[c.name] || 0) > +c.budget).map(c => [c.name, by[c.name] - c.budget]).sort((a, b) => b[1] - a[1]).slice(0, 3);
   const before = (S.months[addMonths(prev, -1)] || []).filter(x => isSp(x.c)).reduce((a, x) => a + x.v, 0);
   const put = (S.etfs.snaps || []).filter(x => monthKey(x.d) === prev).reduce((a, x) => a + (+x.inv || 0), 0)
     + items.filter(x => catType(x.c) === 'Poupança' && !(x.lk && x.lk.e)).reduce((a, x) => a + x.v, 0);
@@ -750,7 +753,7 @@ function viewRegistar() {
   const budVar = budgetOf('Despesa'), budAll = budVar + budgetOf('Conta fixa');
   const dDone = new Date().getDate(), dTot = daysInMonth(key);
   const usedPct = budAll > 0 ? Math.min(1, (t.Despesa + t['Conta fixa']) / budAll) : 0;
-  const cats = S.cats.filter(c => c.type === F.type);
+  const cats = S.cats.filter(c => c.type === F.type && (liveCat(c, monthKey(F.date || today())) || c.name === F.cat));
   // most used first (last 120 days)
   const since = isoOf(new Date(Date.now() - 120 * 864e5));
   const freq = {}; for (const x of allTx()) if (x.d >= since) freq[x.c] = (freq[x.c] || 0) + 1;
@@ -833,8 +836,8 @@ function viewMes() {
   for (const x of items) if (catType(x.c) === 'Despesa') daily[+x.d.slice(8) - 1] += x.v;
   const budRows = type => {
     const spent = {}; for (const x of items) if (catType(x.c) === type) spent[x.c] = (spent[x.c] || 0) + x.v;
-    const rows = S.cats.filter(c => c.type === type && ((+c.budget || 0) > 0 || spent[c.name]))
-      .map(c => ({ name: c.name, b: +c.budget || 0, s: spent[c.name] || 0 }))
+    const rows = S.cats.filter(c => c.type === type && ((liveCat(c, key) && (+c.budget || 0) > 0) || spent[c.name]))
+      .map(c => ({ name: c.name, b: liveCat(c, key) ? +c.budget || 0 : 0, s: spent[c.name] || 0 }))
       .sort((a, b) => (b.b ? b.s / b.b : 9) - (a.b ? a.s / a.b : 9) || b.s - a.s);
     return rows.map(r => {
       const p = r.b ? r.s / r.b : (r.s ? 2 : 0);
@@ -845,7 +848,7 @@ function viewMes() {
     }).join('') || '<p class="empty">Sem gastos nem orçamento neste mês.</p>';
   };
   const proj = dDone > 0 && isCur ? (t.Despesa + t['Conta fixa']) / dDone * dTot : null;
-  const budAll = budgetOf('Despesa') + budgetOf('Conta fixa');
+  const budAll = budgetOf('Despesa', key) + budgetOf('Conta fixa', key);
   const spentBy = {}; for (const x of items) if (SPEND.includes(catType(x.c))) spentBy[x.c] = (spentBy[x.c] || 0) + x.v;
   const spendRank = Object.entries(spentBy).sort((a, b) => b[1] - a[1]);
   const topSpend = spendRank[0] ? spendRank[0][1] : 1;
@@ -1270,7 +1273,7 @@ function accEdit(a) {
 
 // Removing a category that has entries: its entries move to another category first.
 function catMoveBox(c, i, n) {
-  const others = S.cats.filter(o => o !== c);
+  const others = S.cats.filter(o => o !== c && !o.off);
   const lc = c.name.toLowerCase();
   const guess = others.find(o => o.type === c.type && (o.name.toLowerCase().includes(lc) || lc.includes(o.name.toLowerCase()))) || others.find(o => o.type === c.type) || others[0];
   const opts = TYPES.map(t => {
@@ -1278,7 +1281,9 @@ function catMoveBox(c, i, n) {
     return list.length ? `<optgroup label="${esc(t)}">${list.map(o => `<option ${o === guess ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</optgroup>` : '';
   }).join('');
   return `<div class="catmove" role="group" aria-label="Remover ${esc(c.name)}">
-    <p class="small" style="margin:0"><b>${esc(c.name)}</b> tem ${n} ${n === 1 ? 'movimento' : 'movimentos'}. Para a remover, passe ${n === 1 ? 'esse movimento' : 'esses movimentos'} para outra categoria:</p>
+    <p class="small" style="margin:0"><b>${esc(c.name)}</b> tem ${n} ${n === 1 ? 'movimento' : 'movimentos'}. Se já não a usa (por exemplo, uma subscrição que cancelou), deixe de a usar: o que registou fica como está e, a partir de agora, ela sai das listas, do orçamento e dos registos automáticos.</p>
+    <div><button class="btn primary" type="button" data-act="cat-off" data-i="${i}">Deixar de usar</button></div>
+    <p class="small muted" style="margin:6px 0 0">Ou, para a apagar de vez, passe ${n === 1 ? 'esse movimento' : 'esses movimentos'} para outra categoria:</p>
     <div class="field"><label class="small" for="cm-to-${i}">Passar para</label><select id="cm-to-${i}">${opts}</select></div>
     <div class="row2"><button class="btn" type="button" data-act="cat-move-cancel">Cancelar</button><button class="btn danger" type="button" data-act="cat-move" data-i="${i}">Passar e remover</button></div>
   </div>`;
@@ -1304,7 +1309,8 @@ function viewAjustes() {
   const used = {}; for (const x of allTx()) used[x.c] = (used[x.c] || 0) + 1;
   const block = type => {
     const nat = SPEND.includes(type);
-    const cats = S.cats.map((c, i) => [c, i]).filter(([c]) => c.type === type);
+    const cats = S.cats.map((c, i) => [c, i]).filter(([c]) => c.type === type && !c.off);
+    const offs = S.cats.map((c, i) => [c, i]).filter(([c]) => c.type === type && c.off);
     return `<section class="card"><h2>${type === 'Conta fixa' ? 'Contas fixas' : type === 'Dívida' ? 'Dívidas' : type === 'Receita' ? 'Receitas' : type === 'Poupança' ? 'Poupança e investimento' : 'Despesas variáveis'}</h2>
       <div class="catrow ${nat ? '' : 'nonat'} label" style="border:0"><span>Categoria</span><span>Orç./mês</span>${nat ? '<span class="nat">Natureza</span>' : ''}<span></span></div>
       ${cats.map(([c, i]) => `<div class="catrow ${nat ? '' : 'nonat'}"><span style="min-width:0"><span style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.name)}${used[c.name] ? ` <span class="muted small">(${used[c.name]})</span>` : ''}</span><button type="button" class="autobtn" data-act="cat-auto" data-i="${i}" aria-pressed="${!!c.auto}" aria-label="Registar ${esc(c.name)} automaticamente no dia 1 de cada mês">↻ ${c.auto ? 'Automático no dia 1' : 'Automático'}</button></span>
@@ -1312,6 +1318,7 @@ function viewAjustes() {
         ${nat ? `<select class="inp nat" id="cn-${i}" data-cat="${i}" data-f="nature" aria-label="Natureza de ${esc(c.name)}"><option value="Necessidade" ${c.nature !== 'Desejo' ? 'selected' : ''}>Necessidade</option><option value="Desejo" ${c.nature === 'Desejo' ? 'selected' : ''}>Desejo</option></select>` : ''}
         <button class="x" data-act="cat-del" data-i="${i}" aria-label="Remover ${esc(c.name)}" aria-expanded="${UI.catMove === i}">×</button>
         ${UI.catMove === i && used[c.name] ? catMoveBox(c, i, used[c.name]) : ''}</div>`).join('')}
+      ${offs.length ? `<div class="label" style="margin-top:12px">Deixou de usar</div>${offs.map(([c, i]) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0"><span class="small"><span class="muted">${esc(c.name)}</span>${used[c.name] ? ` <span class="muted">(${used[c.name]})</span>` : ''} <span class="muted">· desde ${esc(monthShort(c.off))}</span></span><button type="button" class="btn ghost small" data-act="cat-on" data-i="${i}">Voltar a usar</button></div>`).join('')}` : ''}
     </section>`;
   };
   const s = S.settings;
@@ -1566,6 +1573,8 @@ app.addEventListener('click', e => {
   }
   else if (act === 'cat-auto') toggleAuto(+b.dataset.i);
   else if (act === 'cat-move') moveAndRemoveCat(+b.dataset.i);
+  else if (act === 'cat-off') { const c = S.cats[+b.dataset.i]; if (!c) return; const was = { auto: c.auto }; c.off = monthKey(today()); delete c.auto; UI.catMove = null; saveCats(); render(); toast(`${c.name} deixou de ser usada. O que já registou fica como está.`, { label: 'Desfazer', fn: () => { delete c.off; if (was.auto) c.auto = was.auto; saveCats(); render(); } }); }
+  else if (act === 'cat-on') { const c = S.cats[+b.dataset.i]; if (!c) return; delete c.off; saveCats(); render(); toast(`${c.name} voltou às listas`); }
   else if (act === 'cat-move-cancel') { UI.catMove = null; render(); }
   else if (act === 'cat-del' && allTx().some(x => x.c === S.cats[+b.dataset.i]?.name)) { const i = +b.dataset.i; UI.catMove = UI.catMove === i ? null : i; render(); const el = document.getElementById('cm-to-' + i); if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
   else if (act === 'cat-del') { const i = +b.dataset.i; const c = S.cats[i]; UI.catMove = null; S.cats.splice(i, 1); saveCats(); render(); toast(`Categoria removida: ${c.name}`, { label: 'Desfazer', fn: () => { S.cats.splice(i, 0, c); saveCats(); render(); } }); }
