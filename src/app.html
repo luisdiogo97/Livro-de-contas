@@ -959,6 +959,22 @@ function viewAno() {
   const inWin = d => win.includes(monthKey(d));
   const putInv = (S.etfs.snaps || []).filter(x => inWin(x.d)).reduce((a, x) => a + (+x.inv || 0), 0);
   const putSav = items.filter(x => catType(x.c) === 'Poupança' && !(x.lk && x.lk.e)).reduce((a, x) => a + x.v, 0);
+  // Investments in the period (from Património records, so contributions typed there before
+  // investment movements existed count too): money put in per month, portfolio value at each month end.
+  const invDefs = S.etfs.etfs || [], hasInv = invDefs.length > 0;
+  const valAt = d => invDefs.reduce((a, e) => a + invLastVal(e.key, d), 0);
+  const putAt = d => (S.etfs.snaps || []).filter(x => x.d <= d).reduce((a, x) => a + (+x.inv || 0), 0);
+  const invM = win.map(k => (S.etfs.snaps || []).filter(x => monthKey(x.d) === k).reduce((a, x) => a + (+x.inv || 0), 0));
+  const curK = monthKey(today()), past = win.filter(k => k <= curK);
+  const endD = (past.length ? past[past.length - 1] : win[0]) + '-31', startD = addMonths(win[0], -1) + '-31';
+  const v0 = valAt(startD), v1 = valAt(endD), invTot = invM.reduce((a, b) => a + b, 0), mkt = v1 - v0 - invTot;
+  const invMonths = invM.filter(v => v > 0).length;
+  const invRows = invDefs.map(e => {
+    const put = (S.etfs.snaps || []).filter(x => x.e === e.key && inWin(x.d)).reduce((a, x) => a + (+x.inv || 0), 0);
+    const a0 = invLastVal(e.key, startD), a1 = invLastVal(e.key, endD);
+    return { key: e.key, kind: kindOf(e), put, a1, g: a1 - a0 - put };
+  }).filter(r => r.put || r.a1).sort((a, b) => b.a1 - a.a1);
+  const invShow = hasInv && (v1 || invTot);
   // weekday
   const wd = Array(7).fill(0), wn = Array(7).fill(0);
   for (const x of items) if (catType(x.c) === 'Despesa') { const i = (parseD(x.d).getDay() + 6) % 7; wd[i] += x.v; wn[i]++; }
@@ -982,12 +998,25 @@ function viewAno() {
       <div class="kpi"><div class="label">Despesas variáveis</div><div class="v">${eur0(tot.Despesa)}</div><div class="h">${eur0(tot.Despesa / withData)} por mês</div></div>
       <div class="kpi"><div class="label">Contas fixas</div><div class="v">${eur0(tot['Conta fixa'])}</div><div class="h">${pct(tot.gastos ? tot['Conta fixa'] / tot.gastos : NaN)} dos gastos</div></div>
       <div class="kpi"><div class="label">Mês mais caro</div><div class="v" style="text-transform:capitalize">${ranked[0] ? esc(monthShort(ranked[0][0])) : '–'}</div><div class="h">${ranked[0] ? eur0(ranked[0][1]) + ' · mais barato: ' + esc(monthShort(ranked[ranked.length - 1][0])) + ' (' + eur0(ranked[ranked.length - 1][1]) + ')' : ''}</div></div>
+      ${invShow ? `<div class="kpi"><div class="label">Investido</div><div class="v">${eur0(invTot)}</div><div class="h">${invMonths ? `em ${invMonths} ${invMonths === 1 ? 'mês' : 'meses'}` : 'sem reforços'}${tot.Receita ? ' · ' + pct(invTot / tot.Receita) + ' das receitas' : ''}</div></div>
+      <div class="kpi"><div class="label">Carteira</div><div class="v">${eur0(v1)}</div><div class="h">${past.length && past[past.length - 1] === curK ? 'valor hoje' : 'no fim de ' + esc(monthShort(past[past.length - 1] || win[0]))} · no início ${eur0(v0)}</div></div>
+      <div class="kpi"><div class="label">Valorização</div><div class="v" style="color:${mkt < 0 ? 'var(--bad)' : mkt > 0 ? 'var(--good)' : 'inherit'}">${mkt > 0 ? '+' : ''}${eur0(mkt)}</div><div class="h">ganho no período, sem contar o que investiu</div></div>` : ''}
     </div>
     <section class="card chart"><h2>Receitas e gastos por mês</h2>
-      ${legend([['Receitas', 'var(--s1)'], ['Gastos', 'var(--s2)']])}
-      ${barChart({ labels: win.map(k => monthShort(k).split(' ')[0]), series: [{ color: 'var(--s1)', values: per.map(p => p.Receita) }, { color: 'var(--s2)', values: per.map(p => p.gastos) }], tips: win.map((k, i) => `${monthShort(k)}\nReceitas: ${eur(per[i].Receita)}\nGastos: ${eur(per[i].gastos)}\nSobrou: ${eur(per[i].poupado)}${topSpend(k)}`), acts: win.map(k => (S.months[k] || []).length ? ['open-month', k] : null) })}
+      ${legend([['Receitas', 'var(--s1)'], ['Gastos', 'var(--s2)']].concat(invTot ? [['Investido', 'var(--s3)']] : []))}
+      ${barChart({ labels: win.map(k => monthShort(k).split(' ')[0]), series: [{ color: 'var(--s1)', values: per.map(p => p.Receita) }, { color: 'var(--s2)', values: per.map(p => p.gastos) }].concat(invTot ? [{ color: 'var(--s3)', values: invM }] : []), tips: win.map((k, i) => `${monthShort(k)}\nReceitas: ${eur(per[i].Receita)}\nGastos: ${eur(per[i].gastos)}\nSobrou: ${eur(per[i].poupado)}${invM[i] ? `\nInvestido: ${eur(invM[i])}` : ''}${topSpend(k)}`), acts: win.map(k => (S.months[k] || []).length ? ['open-month', k] : null) })}
       <p class="small muted" style="margin:6px 0 0">Toque num mês para ver os gastos desse mês.</p>
     </section>
+    ${invShow ? `<div class="grid2">
+      <section class="card chart"><h2>Investimentos ao longo do período</h2><p class="small muted" style="margin:-4px 0 8px">Valor da carteira no fim de cada mês e quanto tinha investido até aí.</p>
+        ${legend([['Valor', 'var(--s3)'], ['Investido', 'var(--muted)']])}
+        ${lineChart({ labels: past.map(k => monthShort(k).split(' ')[0]), series: [{ color: 'var(--s3)', values: past.map(k => valAt(k + '-31')), area: true }, { color: 'var(--muted)', values: past.map(k => putAt(k + '-31')) }], tips: past.map(k => `${monthShort(k)}\nValor: ${eur(valAt(k + '-31'))}\nInvestido até aqui: ${eur(putAt(k + '-31'))}`) })}</section>
+      <section class="card"><h2>Investimentos no período</h2><div class="tbl-wrap"><table>
+        <thead><tr><th>Investimento</th><th class="r">Investido</th><th class="r">Valor</th><th class="r">Ganho</th></tr></thead>
+        <tbody>${invRows.map(r => `<tr><td>${esc(r.key)} <span class="small muted">${esc(r.kind)}</span></td><td class="r">${r.put ? eur0(r.put) : '–'}</td><td class="r">${eur0(r.a1)}</td><td class="r" style="color:${r.g < 0 ? 'var(--bad)' : r.g > 0 ? 'var(--good)' : 'inherit'}">${r.g > 0 ? '+' : ''}${eur0(r.g)}</td></tr>`).join('')}
+        <tr><td><b>Total</b></td><td class="r"><b>${eur0(invTot)}</b></td><td class="r"><b>${eur0(v1)}</b></td><td class="r"><b>${mkt > 0 ? '+' : ''}${eur0(mkt)}</b></td></tr></tbody></table></div>
+        <p class="small muted">Investido é o que pôs neste período. Ganho é quanto o valor mudou no período, tirando o que investiu. Os valores vêm dos registos do Património.</p></section>
+    </div>` : ''}
     <div class="grid2">
       <section class="card chart"><h2>Saldo acumulado</h2><p class="small muted" style="margin:-4px 0 8px">Receitas menos gastos, somados mês a mês.</p>
         ${lineChart({ labels: win.map(k => monthShort(k).split(' ')[0]), series: [{ color: 'var(--s1)', values: cum, area: true }], tips: win.map((k, i) => `${monthShort(k)}: ${eur(cum[i])}`) })}</section>
