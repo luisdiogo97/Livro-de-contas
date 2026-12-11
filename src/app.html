@@ -1077,6 +1077,60 @@ function etfCalc(kind) {
   });
   return { rows, totV, totI, evo, snaps };
 }
+// Contributions typed straight into Património before investments were registered as movements
+// (the old "investi hoje" field) have no movement. Grouped by day and type; a group that already
+// has a matching unlinked movement (same type, month and total) is marked dup and left alone.
+function oldInvGroups() {
+  const defs = S.etfs.etfs || [], txs = allTx(), ids = new Set(txs.map(x => 'tx-' + x.id)), groups = {};
+  for (const sn of S.etfs.snaps || []) {
+    const def = defs.find(e => e.key === sn.e);
+    if (!def || !(+sn.inv > 0) || (sn.id && ids.has(sn.id))) continue;
+    const kind = kindOf(def), g = groups[sn.d + '|' + kind] || (groups[sn.d + '|' + kind] = { d: sn.d, kind, snaps: [], sum: 0 });
+    g.snaps.push(sn); g.sum = Math.round((g.sum + +sn.inv) * 100) / 100;
+  }
+  const used = new Set();
+  return Object.values(groups).sort((a, b) => a.d.localeCompare(b.d)).map(g => {
+    const m = txs.find(x => !used.has(x.id) && !(x.lk && x.lk.e) && catKind(x.c) === g.kind && monthKey(x.d) === monthKey(g.d) && Math.abs(x.v - g.sum) < 0.05);
+    if (m) used.add(m.id);
+    return { ...g, dup: m || null };
+  });
+}
+function oldInvCard() {
+  const gs = oldInvGroups(), todo = gs.filter(g => !g.dup);
+  if (!todo.length) return '';
+  const accs = S.accounts.accounts || [], n = todo.reduce((a, g) => a + g.snaps.length, 0), tot = todo.reduce((a, g) => a + g.sum, 0);
+  const acc = UI.oldInvAcc !== undefined ? UI.oldInvAcc : (accs.some(x => x.id === S.settings.lastAcc) ? S.settings.lastAcc : '');
+  const row = g => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--grid)"><span><b>${esc(dayShort(g.d))} ${g.d.slice(0, 4)}</b> · ${esc(g.snaps.map(x => x.e).join(', '))}${g.dup ? `<br><span class="small muted">já tem o movimento ${esc(g.dup.c)} de ${esc(dayShort(g.dup.d))}, fica como está</span>` : ''}</span><span class="num"${g.dup ? ' style="opacity:.55"' : ''}>${eur(g.sum)}</span></div>`;
+  return `<section class="card"><h2>Reforços sem movimento</h2>
+    <p class="small muted" style="margin-top:-4px">Estes reforços foram registados só aqui no Património (no antigo campo "investi hoje"), por isso não aparecem nos movimentos. Pode criar os movimentos para ter o histórico completo. Os saldos das contas e os valores da carteira não mudam.</p>
+    <div style="max-height:260px;overflow:auto">${gs.slice().reverse().map(row).join('')}</div>
+    ${accs.length ? `<span class="label" style="display:block;margin-top:12px">De que conta saiu o dinheiro? (só para o histórico)</span><div class="chips">${accs.map(a => `<button type="button" class="chip" data-act="old-inv-acc" data-v="${esc(a.id)}" aria-pressed="${acc === a.id}">${esc(a.bank)}</button>`).join('')}<button type="button" class="chip" data-act="old-inv-acc" data-v="" aria-pressed="${!acc}">Não indicar</button></div>` : ''}
+    <div style="margin-top:12px"><button class="btn primary" data-act="old-inv-make">Criar ${n} movimento${n > 1 ? 's' : ''} (${eur0(tot)})</button></div>
+  </section>`;
+}
+function makeOldInv() {
+  const accs = S.accounts.accounts || [], acc = UI.oldInvAcc !== undefined ? UI.oldInvAcc : (accs.some(x => x.id === S.settings.lastAcc) ? S.settings.lastAcc : '');
+  const bank = (accs.find(x => x.id === acc) || {}).bank || '', made = [], keys = new Set();
+  for (const g of oldInvGroups().filter(g => !g.dup)) {
+    const c = catForKind(g.kind).name;
+    for (const sn of g.snaps) {
+      // Linked like an Investir entry (lk.e, no account so no balance moves); the record keeps its
+      // values and takes the movement's id, so deleting the movement later also removes the record.
+      const tx = { id: newId(), d: sn.d, v: +sn.inv, c, n: 'Reforço registado no Património', m: bank, lk: { e: sn.e } };
+      made.push({ tx, sn, prev: sn.id }); sn.id = 'tx-' + tx.id;
+      const k = monthKey(sn.d); S.months[k] = [...(S.months[k] || []), tx]; keys.add(k);
+    }
+  }
+  if (!made.length) return;
+  keys.forEach(saveMonth); saveEtfs(); render();
+  toast(`Criados ${made.length} movimento${made.length > 1 ? 's' : ''} de investimento`, { label: 'Desfazer', fn: () => {
+    for (const { tx, prev } of made) {
+      const k = monthKey(tx.d); S.months[k] = (S.months[k] || []).filter(x => x.id !== tx.id);
+      const sn = (S.etfs.snaps || []).find(x => x.id === 'tx-' + tx.id); if (sn) { if (prev === undefined) delete sn.id; else sn.id = prev; }
+    }
+    keys.forEach(saveMonth); saveEtfs(); render();
+  } });
+}
 function viewPatrimonio() {
   const accs = S.accounts.accounts || [];
   const calc = accs.map(accCalc);
@@ -1124,6 +1178,7 @@ function viewPatrimonio() {
         ${E.evo.length > 1 && new Set(E.rows.filter(r => r.val > 0).map(kindOf)).size > 1 ? `<div class="chart" style="margin-top:14px"><div class="label" style="margin-bottom:4px">Evolução de todos os investimentos</div>${legend([['Valor', 'var(--s1)'], ['Investido', 'var(--s2)']])}${lineChart({ labels: E.evo.map(x => monthShort(x.d.slice(0, 7))), series: [{ color: 'var(--s1)', values: E.evo.map(x => x.v), area: true }, { color: 'var(--s2)', values: E.evo.map(x => x.iv) }], tips: E.evo.map(x => `${dayShort(x.d)} ${x.d.slice(0, 4)}\nValor: ${eur(x.v)}\nInvestido: ${eur(x.iv)}\nGanho: ${eur(x.v - x.iv)}`), h: 170 })}</div>` : ''}
       </section>
     </div>
+    ${oldInvCard()}
     <div class="grid2">${KINDS.map(invCard).join('')}</div>
   </div>`;
 }
@@ -1471,6 +1526,8 @@ app.addEventListener('click', e => {
   else if (act === 'cat') { F.cat = F.cat === v ? '' : v; F.inv = undefined; render(); }
   else if (act === 'f-acc') { F.acc = v; render(); }
   else if (act === 'f-inv') { F.inv = v; render(); if (v === '+new') { const el = document.getElementById('f-newinv'); if (el) el.focus(); } }
+  else if (act === 'old-inv-acc') { UI.oldInvAcc = b.dataset.v; render(); }
+  else if (act === 'old-inv-make') makeOldInv();
   else if (act === 'invest') { const kind = b.dataset.kind, c = catForKind(kind); resetForm(); Object.assign(F, { type: 'Poupança', cat: c.name, inv: b.dataset.key || undefined }); go('registar'); const el = document.getElementById('f-amount'); if (el) el.focus(); }
   else if (act === 'date') { F.date = v; render(); }
   else if (act === 'more-recent') { UI.recentMonths = UI.recentMonths ? UI.recentMonths + 1 : 2; render(); }
